@@ -1,63 +1,55 @@
-name: Build Android APK
-
+name: Build Nova APK
 on:
   push:
-    branches: [ main, master ]
   workflow_dispatch:
-    inputs:
-      app_name:
-        description: 'Custom AI Assistant Name (e.g., Nova, Jarvis, Atlas)'
-        required: false
-        default: 'Nova'
-      version_number:
-        description: 'App Version Code (e.g., 14)'
-        required: false
-        default: '14'
-
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
-
-      - name: Apply Custom App Name if provided in Workflow Dispatch
-        if: ${{ github.event.inputs.app_name != '' }}
+      - uses: actions/checkout@v4
+      - name: Unpack project
         run: |
-          sed -i "s/<string name=\"app_name\">.*<\/string>/<string name=\"app_name\">${{ github.event.inputs.app_name }}<\/string>/g" app/src/main/res/values/strings.xml
-
-      - name: Install Gradle 8.7
-        uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: '8.7'
-
-      - name: Build Debug & Release APK
+          z=$(ls nova-v*.zip | sort -V | tail -1)
+          echo "Using $z"
+          unzip -o "$z" -d project
+      - name: Download the open-source wake-word model
         run: |
-          gradle assembleDebug
-          gradle assembleRelease
-
-      - name: Sign Release APK with Debug Key
-        run: |
-          BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | tail -n 1)
-          $BUILD_TOOLS/zipalign -v -p 4 app/build/outputs/apk/release/app-release-unsigned.apk app-release-aligned.apk
-          $BUILD_TOOLS/apksigner sign --ks ~/.android/debug.keystore --ks-pass pass:android --key-pass pass:android --out CustomAI-v${{ github.event.inputs.version_number || '14' }}-release.apk app-release-aligned.apk || true
-          cp app/build/outputs/apk/debug/app-debug.apk CustomAI-v${{ github.event.inputs.version_number || '14' }}-debug.apk
-
-      - name: Upload APK Artifacts
-        uses: actions/upload-artifact@v4
+          s=$(find project -name settings.gradle.kts | head -1)
+          d=$(dirname "$s")/app/src/main/assets
+          mkdir -p "$d"
+          cd "$d"
+          ok=0
+          for u in https://alphacephei.com/vosk/models/vosk-model-small-en-in-0.4.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip; do
+            if curl -fL --retry 3 -o model.zip "$u"; then
+              rm -rf tmpm && mkdir tmpm && unzip -q model.zip -d tmpm
+              inner=$(ls tmpm | head -1)
+              rm -rf model-en-us && mv "tmpm/$inner" model-en-us
+              echo ok > model-en-us/ready
+              rm -rf tmpm model.zip
+              ok=1
+              break
+            fi
+          done
+          if [ "$ok" != "1" ]; then
+            mkdir -p model-en-us
+            echo missing > model-en-us/missing
+          fi
+          echo "model ok=$ok"
+          du -sh model-en-us
+      - uses: actions/setup-java@v5
         with:
-          name: Custom-AI-Assistant-APK
-          path: |
-            *.apk
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.2
+      - name: Build
+        run: |
+          s=$(find project -name settings.gradle.kts | head -1)
+          echo "Found project at: $s"
+          cd "$(dirname "$s")"
+          gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nova-apk
+          path: project/**/app-debug.apk
